@@ -1019,6 +1019,7 @@ function loadBotFunctions (names, env, code = '') {
       env.BUNKER_WALK ??= botConstant('BUNKER_WALK')
     }
     if (name === 'seenWorld') env.WorldSync ??= require('prismarine-world/src/worldsync')
+    if (name === 'eyePasses') env.GRAVESTONE ??= require('../lib/server-overrides').GRAVESTONE
     // Unless env has its own, the goals marked to trample start empty.
     if (['trampleGoal', 'farmlandRule', 'planPath'].includes(name)) env.TRAMPLE ??= botConstant('TRAMPLE')
     sources.push(body)

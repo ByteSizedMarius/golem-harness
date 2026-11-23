@@ -4,6 +4,19 @@ Changes to the harness, newest first. Most entries exist because something went 
 and each says what happened and what the harness does now. A heading's date is the play session,
 or the day of a release or removal, and the commit messages carry the detail.
 
+## 2026-11-23: a block behind a slab is seen over it
+
+A furnace set into a wall behind a slab counter answered `not in my sight, blocked or unlit` to
+`smelt` and `furnace` from every stand, though its upper half shows over the slab. Block sight
+treated a slab's whole cell as a wall. It now tests a sight line against the boxes of a partial
+block (a slab, stairs, a carpet, a bed, a closed door), as the sight of mobs and drops already did,
+so the line passes over a bottom slab and under a top one. A block under a floor of slabs stays
+unseen, and so does a slab hidden behind another slab from an eye below their tops. Glass panes,
+iron bars and a grave still stop the line in their whole cell, since a 1.7.10 client can draw them
+wider than the boxes the bot holds. On a 1.7.10 server the cell of a slab or of stairs holds no
+light of its own, so a face behind one shows by the light of the cells above and beside it, as that
+client draws it. A melee swing and the look for a torch spot pass over a slab the same way.
+
 ## 2026-11-18: a gather or a mine skips a block it has no seen way to
 
 A `gather` of dirt beside a trench walked to wall blocks it had no spot to dig them from. Each walk

@@ -11,6 +11,7 @@ const Chunk = require('prismarine-chunk')(registry)
 const World = require('prismarine-world')(registry)
 const loadBlock = require('prismarine-block')
 const injectBlocks = require('mineflayer/lib/plugins/blocks')
+const rules = require('../lib/combat-rules')
 
 const ck = (x, y, z) => x + ',' + y + ',' + z
 const state = (name) => registry.blocksByName[name].defaultState
@@ -263,4 +264,179 @@ test('the veins past their deadline name the kinds found so far', () => {
     seesLit: (p, r) => { late = seesLit(p, r); return late }
   })
   assert.strictEqual(scene, 'coal E ~4')
+})
+
+const Block = loadBlock(registry)
+const SLAB = ['stone_slab', { type: 'bottom', waterlogged: false }]
+const TOP_SLAB = ['stone_slab', { type: 'top', waterlogged: false }]
+const FURNACE = ['furnace', { facing: 'east', lit: false }]
+const FURNACE_AT = new Vec3(-1, 64, 0)
+// A furnace in the room's west wall with a bottom slab on the floor in front of it.
+const SLAB_FRONT = { '-1,64,0': FURNACE, '0,64,0': SLAB }
+
+// A stone room with air at x 0 to 10, y 64 to 66, z -2 to 2 lit to `light`, and cells given as 'x,y,z' -> [name, properties, block light].
+function stoneRoom (cells, [x, y] = [8, 64], light = 15) {
+  const bot = realBot((set, column) => {
+    const put = (px, py, pz, stateId, l) => {
+      const pos = { x: px & 15, y: py, z: pz & 15 }
+      column(px, pz).setBlockStateId(pos, stateId)
+      column(px, pz).setBlockLight(pos, l)
+    }
+    for (let px = -4; px <= 12; px++) {
+      for (let py = 60; py <= 70; py++) {
+        for (let pz = -4; pz <= 4; pz++) {
+          const room = px >= 0 && px <= 10 && py >= 64 && py <= 66 && Math.abs(pz) <= 2
+          put(px, py, pz, state(room ? 'air' : 'stone'), room ? light : 0)
+        }
+      }
+    }
+    for (const [k, [name, props = {}, l = 0]] of Object.entries(cells)) put(...k.split(',').map(Number), Block.fromProperties(name, props, 0).stateId, l)
+  })
+  bot.entity.position = new Vec3(x + 0.5, y, 0.5)
+  return bot
+}
+// Defaults to 1.7.10, whose slab cells hold light 0 as stoneRoom places them.
+const seen = (bot, p = FURNACE_AT, legacy = true) => sight(bot, ['seesLit'], { LEGACY_1710: legacy }).seesLit(p, 64)
+const editBlocks = (bot, edit) => {
+  const base = bot.blockAt
+  bot.blockAt = (p, extra) => {
+    const b = base(p, extra)
+    if (b) edit(b)
+    return b
+  }
+  return bot
+}
+
+test('a furnace in a wall shows over a bottom slab in front of it, from across the lit room and from beside the slab', () => {
+  for (const x of [8, 2]) assert.strictEqual(seen(stoneRoom(SLAB_FRONT, [x, 64])), true, `${x} out`)
+})
+
+test('find names a furnace behind a bottom slab', () => {
+  const { findVisible } = sight(stoneRoom(SLAB_FRONT), ['findVisible'], { Date: { now: () => 0 }, LEGACY_1710: true })
+  assert.deepStrictEqual(Array.from(findVisible([ID('furnace')], 16, 1), ({ pos }) => [pos.x, pos.y, pos.z]), [[-1, 64, 0]])
+})
+
+test('a furnace shows from the side under a top slab in front of it', () => {
+  assert.strictEqual(seen(stoneRoom({ '-1,65,0': FURNACE, '0,65,0': TOP_SLAB }), new Vec3(-1, 65, 0)), true)
+})
+
+test('a swing over a bottom slab reaches a chicken behind it', () => {
+  const { inMeleeReach } = sight(stoneRoom({ '1,64,0': SLAB }, [0, 64]), ['inMeleeReach'], { shared: {}, SWING_REACH: rules.SWING_REACH })
+  assert.strictEqual(inMeleeReach({ name: 'chicken', width: 0.4, height: 0.7, position: new Vec3(2.5, 64, 0.5) }), true)
+})
+
+test('a swing never passes iron bars, also when the body knows them only by their outline', () => {
+  const bars = ['iron_bars', { east: false, west: false, north: false, south: false, waterlogged: false }]
+  const bot = stoneRoom({ '1,64,0': bars, '1,65,0': bars }, [0, 64])
+  const { inMeleeReach, shapeBlock } = sight(bot, ['inMeleeReach', 'shapeBlock'], { shared: {}, SWING_REACH: rules.SWING_REACH })
+  const outline = (p) => {
+    const b = bot.blockAt(p)
+    return b.name === 'iron_bars' ? shapeBlock(b, 'solid') : b
+  }
+  const chicken = { name: 'chicken', width: 0.4, height: 0.7, position: new Vec3(2.5, 64, 0.9) }
+  assert.deepStrictEqual([inMeleeReach(chicken), inMeleeReach(chicken, undefined, undefined, outline)], [false, false])
+})
+
+test('a furnace behind a double slab stays unseen', () => {
+  assert.strictEqual(seen(stoneRoom({ '-1,64,0': FURNACE, '0,64,0': ['stone_slab', { type: 'double', waterlogged: false }] })), false)
+})
+
+test('ore in the floor under a bottom slab or a closed trapdoor laid on it stays unseen', () => {
+  const trapdoor = ['oak_trapdoor', { facing: 'east', half: 'bottom', open: false, powered: false, waterlogged: false }]
+  for (const [name, cover] of [['bottom slab', SLAB], ['closed trapdoor', trapdoor]]) {
+    for (const x of [8, 2]) {
+      const bot = stoneRoom({ '5,63,0': ['coal_ore'], '5,64,0': cover }, [x, 64])
+      assert.strictEqual(seen(bot, new Vec3(5, 63, 0)), false, `${name}, ${x} out`)
+    }
+  }
+})
+
+test('ore under a floor of bottom slabs stays unseen from the body standing on them', () => {
+  const floor = { '3,62,0': ['coal_ore'] }
+  for (let x = 0; x <= 10; x++) for (let z = -2; z <= 2; z++) floor[ck(x, 63, z)] = SLAB
+  assert.strictEqual(seen(stoneRoom(floor, [1, 63.5]), new Vec3(3, 62, 0)), false)
+})
+
+test('ore behind a cell of lava stays unseen', () => {
+  assert.strictEqual(seen(stoneRoom({ '-1,64,0': ['coal_ore'], '0,64,0': ['lava', { level: 0 }] })), false)
+})
+
+test('a furnace behind a bottom slab in a dark room stays unseen from across it', () => {
+  assert.strictEqual(seen(stoneRoom(SLAB_FRONT, [8, 64], 0)), false)
+})
+
+test('a furnace at the end of a slit over two bottom slabs shows only by the light of the slab before it', () => {
+  // Stone around the slit at x 0 and 1, y 65, and a lit pocket behind the furnace.
+  const cells = { '-1,65,0': FURNACE, '-2,65,0': ['air', {}, 15] }
+  for (const x of [0, 1]) {
+    for (let y = 64; y <= 66; y++) for (let z = -2; z <= 2; z++) cells[ck(x, y, z)] = ['stone']
+    cells[ck(x, 65, 0)] = SLAB
+  }
+  assert.strictEqual(seen(stoneRoom(cells), new Vec3(-1, 65, 0)), false)
+})
+
+test('a block with no listed boxes, a closed door, a glass pane, iron bars or a grave in the line hides a furnace behind a slab', () => {
+  const door = (half) => ['oak_door', { facing: 'east', half, hinge: 'left', open: false, powered: false }]
+  const post = (name) => [name, { east: false, west: false, north: false, south: false, waterlogged: false }]
+  const unboxed = (b) => { if (b.position.equals(new Vec3(1, 64, 0))) b.shapes = undefined }
+  const graves = (b) => { if (b.name === 'end_rod') b.name = GRAVESTONE }
+  for (const [what, cells, edit] of [
+    ['no listed boxes', { '1,64,0': SLAB }, unboxed],
+    ['closed door', { '1,64,0': door('lower'), '1,65,0': door('upper') }],
+    ['glass pane', { '1,64,0': post('glass_pane') }],
+    ['iron bars', { '1,64,0': post('iron_bars') }],
+    ['grave', { '1,64,0': ['end_rod', { facing: 'down' }] }, graves]
+  ]) {
+    const bot = stoneRoom({ ...SLAB_FRONT, ...cells })
+    assert.strictEqual(seen(edit ? editBlocks(bot, edit) : bot), false, what)
+  }
+})
+
+test('a wall two high across the line hides a furnace behind a slab, a lone wall post beside the line does not', () => {
+  const wall = (sides, up) => ['cobblestone_wall', { east: 'none', west: 'none', north: sides, south: sides, up, waterlogged: false }]
+  assert.strictEqual(seen(stoneRoom({ ...SLAB_FRONT, '1,64,0': wall('tall', false), '1,65,0': wall('tall', false) })), false, 'across')
+  assert.strictEqual(seen(stoneRoom({ ...SLAB_FRONT, '1,64,0': wall('none', true) })), true, 'post')
+})
+
+test('a face behind a top slab shows by a lit cell above the slab on 1.7.10 only', () => {
+  // A dark room, and a lit cell above the slab sealed off from it.
+  const cells = { '-1,64,0': FURNACE, '0,64,0': TOP_SLAB, '0,65,0': ['air', {}, 15], '1,65,0': ['stone'], '0,66,0': ['stone'], '0,65,1': ['stone'], '0,65,-1': ['stone'] }
+  assert.deepStrictEqual([true, false].map((legacy) => seen(stoneRoom(cells, [8, 64], 0), FURNACE_AT, legacy)), [true, false])
+})
+
+// A slab-floored pit at x 8 that puts the eye at y 64.12, under the top of a bottom slab at y 64.
+const PIT = { '8,63,0': ['air', {}, 15], '8,62,0': SLAB }
+
+test('a bottom slab behind another stays unseen from an eye below their tops, also with air between them', () => {
+  const fronts = [{ '1,64,0': SLAB }, { '2,64,0': SLAB }]
+  assert.deepStrictEqual(fronts.map((front) => seen(stoneRoom({ ...PIT, '0,64,0': SLAB, ...front }, [8, 62.5]), new Vec3(0, 64, 0))), [false, false])
+})
+
+test('a bottom slab shows from an eye below its top across open air, and behind another from an eye above their tops', () => {
+  assert.strictEqual(seen(stoneRoom({ ...PIT, '0,64,0': SLAB }, [8, 62.5]), new Vec3(0, 64, 0)), true, 'open air')
+  assert.strictEqual(seen(stoneRoom({ '0,64,0': SLAB, '1,64,0': SLAB }), new Vec3(0, 64, 0)), true, 'eye above')
+})
+
+test('a block counts as exposed by a neighbour exactly when the search counts its face toward sight', () => {
+  const door = ['oak_door', { facing: 'east', half: 'lower', hinge: 'left', open: false, powered: false }]
+  const trapdoor = ['oak_trapdoor', { facing: 'east', half: 'bottom', open: false, powered: false, waterlogged: false }]
+  const post = (name) => [name, { east: false, west: false, north: false, south: false, waterlogged: false }]
+  const neighbours = [
+    ['stone', ['stone'], false],
+    ['furnace', FURNACE, false],
+    ['double slab', ['stone_slab', { type: 'double', waterlogged: false }], false],
+    ['bottom slab', SLAB, true],
+    ['top slab', TOP_SLAB, true],
+    ['closed door', door, true],
+    ['closed trapdoor', trapdoor, true],
+    ['glass pane', post('glass_pane'), false],
+    ['iron bars', post('iron_bars'), false],
+    ['end rod', ['end_rod', { facing: 'down' }], true]
+  ]
+  for (const [what, neighbour, exposed] of neighbours) {
+    const bot = stoneRoom({ '-1,64,0': ['stone'], '0,64,0': neighbour })
+    const { isExposed, sightFace } = sight(bot, ['isExposed', 'sightFace'])
+    const stateAt = (x, y, z) => bot.world.getColumn(x >> 4, z >> 4).getBlockStateId({ x: x & 15, y, z: z & 15 })
+    assert.deepStrictEqual([isExposed(FURNACE_AT), sightFace(FURNACE_AT, stateAt)], [exposed, exposed], what)
+  }
 })

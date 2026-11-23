@@ -1356,7 +1356,7 @@ function player (username, position, asleep) {
 // A bed facing south has its head at z 1, inside the corridor's wall.
 function bedRoom (foot, facing, players = [], { legacy = false, walkTo = null } = {}) {
   const [dx, dz] = { east: [1, 0], south: [0, 1] }[facing]
-  const bed = (part) => ({ name: 'red_bed', boundingBox: 'block', shapes: [[0, 0, 0, 1, 0.5625, 1]], light: 0, getProperties: () => ({ facing, occupied: false, part }) })
+  const bed = (part) => ({ name: 'red_bed', boundingBox: 'block', shapes: [[0, 0, 0, 1, 0.5625, 1]], transparent: true, light: 0, getProperties: () => ({ facing, occupied: false, part }) })
   const room = world({ open: (x, y, z) => z === 0 && x >= 0 && x <= 9 && (y === 64 || y === 65), light: () => LIT })
   const env = withCells(withHands(room, walkTo), { [ck(...foot)]: bed('foot'), [ck(foot[0] + dx, foot[1], foot[2] + dz)]: bed('head') })
   env.bot.entities = Object.fromEntries(players.map((p) => [p.id, p]))
@@ -1394,7 +1394,12 @@ test('activate refuses a bed a seen player sleeps in, naming the sleeper, withou
 })
 
 test('activate clicks a bed whose sleeper lies hidden in a wall, or whose head cell holds an awake player', async () => {
-  const hidden = bedRoom([3, 64, 0], 'south', [player('Steve', new Vec3(3.5, 64.9375, 1.875), true)])
+  // A slab-floored pit at x 0 that puts the eye at y 64.12, under the bed's top at 64.5625.
+  const hidden = withCells(bedRoom([3, 64, 0], 'south', [player('Steve', new Vec3(3.5, 64.9375, 1.875), true)]), {
+    '0,63,0': { name: 'air', boundingBox: 'empty', shapes: [], light: LIT },
+    '0,62,0': { name: 'stone_slab', boundingBox: 'block', shapes: [[0, 0, 0, 1, 0.5, 1]], light: 0 }
+  })
+  hidden.bot.entity.position = new Vec3(0.5, 62.5, 0.5)
   const { seesLit } = loadBotFunctions(['seesLit'], { ...hidden })
   assert.deepStrictEqual([seesLit(new Vec3(3, 64, 0), 20), seesLit(new Vec3(3, 64, 1), 20)], [true, false], 'control: the foot seen, the head unseen')
   const walled = await activateBed(hidden, { x: '3', y: '64', z: '0' })
