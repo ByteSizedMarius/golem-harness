@@ -197,6 +197,21 @@ async function watchedDig (route, query, { open = () => false, blocks = {}, pick
 
 const breaches = (r) => r.events.filter((t) => t.startsWith('breached'))
 
+// The snow at (1, 64, 0) hides the stone under it.
+test('the step-out check takes a snow layer the body knows as a step onto the floor under it', () => {
+  const blockAt = (p) => {
+    const name = p.y < 64 ? 'stone' : p.x === 1 && p.y === 64 && p.z === 0 ? 'snow' : 'air'
+    return { name, boundingBox: name === 'stone' ? 'block' : 'empty', shapes: name === 'stone' ? [[0, 0, 0, 1, 1, 1]] : [], position: p }
+  }
+  const bot = { entity: { position: new Vec3(0.5, 64, 0.5) }, blockAt }
+  const stepOut = (snowSeen) => {
+    const knownCell = (p) => !(p.x === 1 && p.z === 0 && (p.y === 63 || (p.y === 64 && !snowSeen)))
+    return loadBotFunctions(['canStepOutTo'], { bot, knownCell, seenNow: knownCell }).canStepOutTo(new Vec3(1, 64, 0))
+  }
+  assert.strictEqual(stepOut(false), false, 'control: the snow cell unseen too')
+  assert.strictEqual(stepOut(true), true)
+})
+
 test('dig_stair stops once its last pick breaks', async () => {
   const r = await watchedDig('/dig_stair', UP_EAST, { picks: [{ name: 'stone_pickaxe', uses: 5 }] })
   assert.strictEqual(r.stopped, 'no pickaxe left (tool broke)')

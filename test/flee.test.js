@@ -786,16 +786,14 @@ test('a hit by a zombie out of sight is narrated without its name, bearing or di
 const coverWalls = (p) => p.y < 64 || (p.y < 66 && ((p.x === 2 && (p.z === 1 || p.z === 2)) || (p.z === -2 && (p.x === -1 || p.x === 0))))
 const EAST = new Vec3(8.5, 64, 0.5)
 
-// The cover cell the combat reflex takes from a skeleton that hit the body, after one watch pass with the
-// skeleton at EAST in sight. moved is where it then stands out of sight, known which cells the body knows,
-// kelp which open cells hold kelp.
-function coverFrom ({ moved = null, known = () => true, kelp = () => false }) {
+// The cover cell the combat reflex takes from a skeleton seen at EAST on one watch pass, out of sight at moved when given.
+function coverFrom ({ moved = null, known = () => true, kelp = () => false, snow = () => false }) {
   const skeleton = { id: 5, name: 'skeleton', position: EAST.clone() }
   let inSight = true
   const bot = {
     entity: { position: new Vec3(0.5, 64, 0.5) },
     entities: { 5: skeleton },
-    blockAt: (p) => ({ name: coverWalls(p) ? 'stone' : kelp(p) ? 'kelp' : 'air', boundingBox: coverWalls(p) ? 'block' : 'empty' }),
+    blockAt: (p) => ({ name: coverWalls(p) ? 'stone' : kelp(p) ? 'kelp' : snow(p) ? 'snow' : 'air', boundingBox: coverWalls(p) ? 'block' : 'empty' }),
     pathfinder: { goal: null, setGoal (g) { this.goal = g } }
   }
   const env = {
@@ -1294,6 +1292,56 @@ test('cover from a skeleton lies through an open door', () => {
   combat.takeCover(bot, skeleton, 'skeleton E ~6')
   const g = bot.pathfinder.goal
   assert.deepStrictEqual(g && { x: g.x, y: g.y, z: g.z }, { x: -2, y: 64, z: 0 })
+})
+
+const snowField = (x, y, z) => (y === 64 && Math.abs(x) <= 8 && Math.abs(z) <= 8 ? ['snow', { layers: 1 }] : null)
+function snowFlee (known, surface = known) {
+  const env = {
+    bot: { entity: { position: new Vec3(0.5, 64, 0.5) }, blockAt: realBlockAt(snowField) },
+    Vec3,
+    ck,
+    isDoor,
+    routeWithin,
+    cellKnown: known,
+    knownCell: surface,
+    CREEPER_DROP: botConstant('CREEPER_DROP')
+  }
+  return loadBotFunctions(['creeperRoute', 'fleeWorld'], env)
+}
+const snowPlateau = (buried = false) => plateau({
+  block: (p) => (p.y === 64 && inArea(p.x, p.z) ? Object.assign(Block.fromProperties('snow', { layers: 1 }, 0), { position: p }) : null),
+  unknown: (x, y) => y < (buried ? 65 : 64)
+})
+
+test('a creeper walks to the body over ground the body knows only by the snow on it', () => {
+  const { creeperRoute } = snowFlee((p) => p.y >= 64)
+  assert.strictEqual(creeperRoute(new Vec3(5.5, 64, 0.5), 12), true)
+})
+
+test('a flee runs over ground the body knows only by the snow on it', () => {
+  const r = fleeIn(snowPlateau(), creeper(5.5, 64, 0.5))
+  assert.ok(r.goal, `no flee goal: ${JSON.stringify(r.logs)}`)
+  assert.strictEqual(r.held, undefined)
+})
+
+test('cover from a skeleton stands on ground the body knows only by the snow on it', () => {
+  const r = coverFrom({ snow: (p) => p.y === 64, known: (p) => p.y >= 64 })
+  assert.deepStrictEqual(r.cell, { x: 0, y: 64, z: 1 })
+})
+
+test('ground under a snow layer the body does not know stays unknown to the flee', () => {
+  const env = snowFlee((p) => p.y >= 65)
+  assert.strictEqual(env.fleeWorld().kind(0, 63, 0), 'unknown')
+  assert.strictEqual(env.fleeWorld({ known: env.knownCell }).kind(0, 63, 0), 'unknown')
+  assert.strictEqual(env.creeperRoute(new Vec3(5.5, 64, 0.5), 12), false)
+  assert.strictEqual(fleeIn(snowPlateau(true), creeper(5.5, 64, 0.5)).held, 'held')
+})
+
+test('the default flee world leaves ground under snow out of sight unknown though the surface rule knows the snow', () => {
+  const env = snowFlee((p) => p.y >= 65, (p) => p.y >= 64)
+  assert.strictEqual(env.fleeWorld({ known: env.knownCell }).kind(0, 63, 0), 'solid', 'control: knownCell knows the snow')
+  assert.strictEqual(env.fleeWorld().kind(0, 63, 0), 'unknown')
+  assert.strictEqual(env.creeperRoute(new Vec3(5.5, 64, 0.5), 12), false)
 })
 
 // A plank house with an oak door at (0, 64, 2 + dz), shut unless open, and with yard a walled yard in front of it.

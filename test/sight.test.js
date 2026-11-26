@@ -1769,6 +1769,39 @@ test('a line through the seam where two blocks meet at an edge sees nothing behi
   assert.strictEqual(zombie(3.5, 3.5), false)
 })
 
+const snowLayer = (layers) => ({ name: 'snow', boundingBox: 'empty', shapes: [], light: LIT, getProperties: () => ({ layers }) })
+function rayOver (cells, open = (x, y) => y >= 64) {
+  const env = withCells(world({ open, light: () => LIT }), cells)
+  Object.assign(env, { markSeen: (x, y, z) => env.SEEN.add(ck(x, y, z)), DARK_RAY: botConstant('DARK_RAY') })
+  return { env, ...loadBotFunctions(['castRay', 'lookVec'], env) }
+}
+
+test('a look down at ore under a snow layer names the snow, never the ore', () => {
+  for (const layers of [1, 8]) {
+    const { env, castRay } = rayOver({ '2,63,0': { name: 'coal_ore', type: IDS.coal_ore, boundingBox: 'block', shapes: [[0, 0, 0, 1, 1, 1]], light: 0 }, '2,64,0': snowLayer(layers) })
+    // From the eye at 0.5,65.62,0.5 to the ore's centre.
+    const hit = castRay(new Vec3(2, -2.12, 0).unit(), 24)
+    assert.deepStrictEqual([hit?.name, hit?.pos.toArray()], ['snow', [2, 64, 0]], `${layers} layers`)
+    assert.strictEqual(env.SEEN.has('2,63,0'), false, `${layers} layers, the ore`)
+  }
+})
+
+test('a level look over a snow layer names the block behind it', () => {
+  const stone = { name: 'stone', type: IDS.stone, boundingBox: 'block', shapes: [[0, 0, 0, 1, 1, 1]], light: 0 }
+  // The level look from the eye at 65.62 passes over the snow's top at 65.125.
+  const { castRay, lookVec } = rayOver({ '2,64,0': stone, '2,65,0': snowLayer(1) }, (x, y) => y >= 64 && x < 5)
+  const hit = castRay(lookVec(-Math.PI / 2, 0), 24)
+  assert.deepStrictEqual([hit?.name, hit?.pos.toArray()], ['stone', [5, 65, 0]])
+})
+
+test('a look that strikes a snow layer reports the distance to the layer, not to its cell', () => {
+  const down = rayOver({ '0,64,0': snowLayer(1) }).castRay(new Vec3(0, -1, 0), 24)
+  assert.deepStrictEqual([down?.name, down?.pos.toArray(), down?.dist], ['snow', [0, 64, 0], 1.5], 'straight down from a body in the snow')
+  // From the eye at 0.5,65.62,0.5 to the layer's top at 2.5,64.125,0.5.
+  const slant = rayOver({ '2,64,0': snowLayer(1) }).castRay(new Vec3(2, -1.495, 0).unit(), 24)
+  assert.deepStrictEqual([slant?.name, slant?.pos.toArray(), slant?.dist], ['snow', [2, 64, 0], 2.5], 'slanted')
+})
+
 const LADDER = { name: 'ladder', boundingBox: 'block', light: LIT }
 const doorAt = (open) => ({ name: 'oak_door', boundingBox: 'block', light: LIT, getProperties: () => ({ open }) })
 
@@ -2126,6 +2159,71 @@ test('map draws a floor changed out of sight as last seen, and the new block onc
   assert.strictEqual(glyph(), '#')
   light = LIT
   assert.strictEqual(glyph(), '=')
+})
+
+function snowyGround (snow) {
+  const full = { boundingBox: 'block', shapes: [[0, 0, 0, 1, 1, 1]], light: 0 }
+  const cells = { '1,63,0': { ...full, name: 'coal_ore', type: IDS.coal_ore }, '-1,63,0': { ...full, name: 'grass_block', type: IDS.stone } }
+  if (snow) for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) if (x || z) cells[ck(x, 64, z)] = { ...snowLayer(1), skyLight: 15 }
+  return withCells(world({ open: (x, y) => y >= 64, light: () => LIT, skyLight: () => 15 }), cells)
+}
+
+test('map draws snowy ground as snow, whatever lies under the snow', () => {
+  const grid = (snow) => runRoute('/map', { radius: '2' }, { ...snowyGround(snow), require, SURFACE: new Map(), indoors: () => false }).grid
+  assert.strictEqual(grid(false), '#####\n#####\n#.@ #\n#####\n#####', 'control: bare ground')
+  assert.strictEqual(grid(true), '.....\n.....\n..@..\n.....\n.....')
+})
+
+test('map draws a snow layer seen once and out of sight now from memory', () => {
+  // Row 5, column 10 of the grid is the column at x 5, z 0.
+  const glyph = (seen) => {
+    const env = world({ open: (x, y, z) => Math.abs(x) <= 5 && Math.abs(z) <= 5 && y >= 64 && y <= 70, light: () => DARK })
+    const base = env.bot.blockAt
+    env.bot.blockAt = (p) => (p.x === 5 && p.y === 64 && p.z === 0 ? { ...snowLayer(1), type: 20, position: new Vec3(5, 64, 0), skyLight: 0, light: DARK } : base(p))
+    env.bot.registry = { blocks: { 0: { name: 'air', emitLight: 0 }, 3: { name: 'stone', emitLight: 0 }, 20: { name: 'snow', emitLight: 0 } } }
+    Object.assign(env, { require, SEEN_CAP: 1000, seenEdits: 0, SURFACE: new Map(), SURFACE_CAP: 1000, surfaceEdits: 0, ...stationMemory(), indoors: () => false })
+    if (seen) loadBotFunctions(['markSeen'], env).markSeen(5, 64, 0)
+    return runRoute('/map', { radius: '5' }, env).grid.split('\n')[5][10]
+  }
+  assert.strictEqual(glyph(false), '·', 'control: never seen')
+  assert.strictEqual(glyph(true), '.')
+})
+
+function snowyCorridor (seen) {
+  const snow = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [ck(i + 1, 64, 0), snowLayer(1)]))
+  const env = withCells(world({ open: (x, y, z) => z === 0 && (y === 64 || y === 65) && x >= -2 && x <= 8, light: () => LIT }), snow)
+  return runRoute('/section', { dir: 'e' }, { ...env, sectionColumns, floorPhrase, seenNow: (p) => seen(p.x, p.y), seesShape: () => false })
+}
+
+test('section reads the floor under a known snow layer as level, and still draws that floor unseen', () => {
+  const under = (x, y) => y === 63 && x >= 1 && x <= 8
+  const unknown = snowyCorridor((x, y) => !under(x, y) && !(y === 64 && x >= 1 && x <= 8))
+  assert.strictEqual(unknown.summary, 'Section E from (0,64,0): floor: level d0, floor unknown at d1–8; headroom 1–2; sealed from d9.', 'control: the snow unknown too')
+  const known = snowyCorridor((x, y) => !under(x, y))
+  assert.strictEqual(known.summary, 'Section E from (0,64,0): floor: level d0–8; headroom 2; sealed from d9.')
+  // Columns d 1..8 along y 63.
+  assert.strictEqual(known.grid.split('\n').find((r) => r.startsWith('y 63')).slice(5).slice(3, 11), '????????')
+})
+
+function snowyExit (cellKnown, shape = () => false, knownCell = cellKnown) {
+  const env = world({ open: (x, y, z) => x >= 0 && x <= 8 && (z === 0 || z === 1) && (y === 64 || y === 65 || (x === 8 && y === 63 && z === 0)), light: () => LIT })
+  const on = (f) => (p) => f(p.x, p.y, p.z)
+  return runRoute('/passages', { radius: '8' }, { ...withCells(env, { '8,64,1': snowLayer(1) }), cellKnown: on(cellKnown), knownCell: on(knownCell), seesShape: on(shape) }).exits.E
+}
+
+test('passages walks to a known snow layer over an unseen floor before a cell over a drop', () => {
+  const floorUnknown = (x, y) => x === 8 && y === 63
+  const snowCell = (x, y, z) => x === 8 && y === 64 && z === 1
+  const shapeOnly = snowyExit((x, y, z) => !floorUnknown(x, y) && !snowCell(x, y, z), snowCell)
+  assert.deepStrictEqual([shapeOnly.cells, shapeOnly.sample], [4, { x: 8, y: 64, z: 0 }], 'control: the snow made out by its shape only')
+  assert.deepStrictEqual(snowyExit((x, y) => !floorUnknown(x, y)).sample, { x: 8, y: 64, z: 1 })
+})
+
+test('passages prefers no floor under a snow layer that cellKnown lacks, though knownCell has it', () => {
+  const floorUnknown = (x, y) => x === 8 && y === 63
+  const snowCell = (x, y, z) => x === 8 && y === 64 && z === 1
+  const exit = snowyExit((x, y, z) => !floorUnknown(x, y) && !snowCell(x, y, z), snowCell, (x, y) => !floorUnknown(x, y))
+  assert.deepStrictEqual([exit.cells, exit.sample], [4, { x: 8, y: 64, z: 0 }])
 })
 
 // An open column above the body at 0,64,0 holding sky light sky.

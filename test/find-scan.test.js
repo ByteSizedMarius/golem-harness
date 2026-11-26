@@ -4,7 +4,9 @@ const test = require('node:test')
 const assert = require('node:assert')
 const { EventEmitter } = require('node:events')
 const { Vec3 } = require('vec3')
-const { botConstant, loadBotFunctions } = require('./helpers')
+const { Movements, goals } = require('mineflayer-pathfinder')
+const { botConstant, loadBotFunctions, walkingBody } = require('./helpers')
+const { panelAcross } = require('../lib/doors')
 const { GRAVESTONE } = require('../lib/server-overrides')
 const registry = require('prismarine-registry')('1.21.11')
 const Chunk = require('prismarine-chunk')(registry)
@@ -439,4 +441,76 @@ test('a block counts as exposed by a neighbour exactly when the search counts it
     const stateAt = (x, y, z) => bot.world.getColumn(x >> 4, z >> 4).getBlockStateId({ x: x & 15, y, z: z & 15 })
     assert.deepStrictEqual([isExposed(FURNACE_AT), sightFace(FURNACE_AT, stateAt)], [exposed, exposed], what)
   }
+})
+
+// A snow layer as stoneRoom places it, holding the room's light.
+const snow = (layers, light = 15) => ['snow', { layers }, light]
+const ORE_AT = new Vec3(5, 63, 0)
+
+test('ore in the floor under a snow layer stays unseen and unnamed by find', () => {
+  const views = []
+  for (const layers of [1, 8]) {
+    for (const x of [8, 2]) {
+      const cells = { '5,63,0': ['coal_ore'], '5,64,0': snow(layers) }
+      const { findVisible } = sight(stoneRoom(cells, [x, 64]), ['findVisible'], { Date: { now: () => 0 }, LEGACY_1710: true })
+      const found = findVisible([ID('coal_ore')], 16, 1).map(({ pos }) => ck(pos.x, pos.y, pos.z))
+      views.push(`${layers} layers, ${x} out: seen ${seen(stoneRoom(cells, [x, 64]), ORE_AT)}, found [${found}]`)
+    }
+  }
+  assert.deepStrictEqual(views, ['1 layers, 8 out', '1 layers, 2 out', '8 layers, 8 out', '8 layers, 2 out'].map((v) => `${v}: seen false, found []`))
+})
+
+test('ore under a snow layer shows by a side face open to the lit room', () => {
+  for (const layers of [1, 8]) {
+    assert.strictEqual(seen(stoneRoom({ '5,63,0': ['coal_ore'], '5,64,0': snow(layers), '6,63,0': ['air', {}, 15] }), ORE_AT), true, `${layers} layers`)
+  }
+})
+
+test('a furnace in a wall shows over a floor of snow from the eye of a body standing on it', () => {
+  const cells = { '-1,64,0': FURNACE }
+  for (let x = 0; x <= 10; x++) for (let z = -2; z <= 2; z++) cells[ck(x, 64, z)] = snow(2)
+  assert.strictEqual(seen(stoneRoom(cells, [8, 64.125])), true)
+})
+
+test('a snow layer shows as a target', () => {
+  for (const layers of [1, 8]) assert.strictEqual(seen(stoneRoom({ '5,64,0': snow(layers) }), new Vec3(5, 64, 0)), true, `${layers} layers`)
+})
+
+test('a line that is no sight line passes through a snow layer', () => {
+  const { lineCell } = sight(stoneRoom({ '5,64,0': snow(8) }), ['lineCell'])
+  assert.deepStrictEqual(lineCell(new Vec3(8.5, 64.5, 0.5), new Vec3(3.5, 64.5, 0.5), new Vec3(3, 64, 0)), new Vec3(4, 64, 0))
+})
+
+async function snowyRoom (t, light) {
+  const cells = { '4,63,0': ['coal_ore'], '1,64,0': ['stone'] }
+  for (let x = 2; x <= 7; x++) for (let z = -2; z <= 2; z++) cells[ck(x, 64, z)] = snow(1, light)
+  const room = stoneRoom(cells, [8, 64], light)
+  const { bot, plan } = await walkingBody(t, room.entity.position)
+  Object.assign(bot, { world: room.world, blockAt: room.blockAt, time: room.time })
+  const s = sight(bot, ['planKnown', 'knownMoves', 'seesLit', 'findVisible'], {
+    ck,
+    PLAN_KNOWN: new Map(),
+    SEEN: new Set(),
+    SIGHT_MEMO: { t: 0, cells: new Map() },
+    SIGHT_MS: botConstant('SIGHT_MS'),
+    GROUND_SPAN: botConstant('GROUND_SPAN'),
+    SURFACE_DEPTH: botConstant('SURFACE_DEPTH'),
+    panelAcross,
+    Date: { now: () => 0 },
+    LEGACY_1710: true
+  })
+  const moves = s.knownMoves(new Movements(bot))
+  moves.canDig = false
+  return { ...s, plan: (goal) => plan(goal, moves) }
+}
+
+test('a walk under a roof crosses a floor of snow the bot sees lit, and nothing names the floor', async (t) => {
+  const room = await snowyRoom(t, 15)
+  assert.deepStrictEqual([room.planKnown(new Vec3(4, 63, 0)), room.plan(new goals.GoalBlock(1, 65, 0)).status], ['solid', 'success'])
+  assert.strictEqual(room.seesLit(new Vec3(4, 63, 0), 64), false, 'the ore under the snow')
+  assert.deepStrictEqual(Array.from(room.findVisible([ID('coal_ore')], 16, 1), ({ pos }) => [pos.x, pos.y, pos.z]), [])
+})
+
+test('the floor under a snow layer in the dark past the reach of unlit sight stays unknown to the walk', async (t) => {
+  assert.strictEqual((await snowyRoom(t, 0)).planKnown(new Vec3(2, 63, 0)), null)
 })

@@ -13,6 +13,7 @@ const key = (p) => `${p.x},${p.y},${p.z}`
 const FULL = [[0, 0, 0, 1, 1, 1]]
 const SHAPES = {
   air: [],
+  snow: [],
   cobblestone_wall: [[0.25, 0, 0.25, 0.75, 1.5, 0.75]],
   chest: [[0.0625, 0, 0.0625, 0.9375, 0.875, 0.9375]],
   top_slab: [[0, 0.5, 0, 1, 1, 1]],
@@ -29,7 +30,7 @@ function world ({ blocks = {}, at = new Vec3(0.5, 64, 0.5), goal, pockets = [], 
     const name = nameAt(c)
     const isOpen = open.has(key(c))
     const shapes = SHAPES[name] ?? (isOpen ? [] : FULL)
-    return { name, position: c, shapes, boundingBox: name === 'air' ? 'empty' : 'block', diggable: name !== 'bedrock', getProperties: () => ({ open: isOpen }) }
+    return { name, position: c, shapes, boundingBox: name === 'air' || name === 'snow' ? 'empty' : 'block', diggable: name !== 'bedrock', getProperties: () => ({ open: isOpen }) }
   }
   const overlaps = (pos) => {
     for (let x = Math.floor(pos.x - 0.3); x <= Math.floor(pos.x + 0.3); x++) {
@@ -166,6 +167,32 @@ test('unstuck steps back to the last cell the walk made progress in when a repla
   assert.deepStrictEqual(w.events, ['unstuck: stepped back to -2,64,0'])
   await w.bot.waitForTicks(100)
   assert.ok(w.bot.entity.position.z > 12, `the walk went on past the corner, at z ${w.bot.entity.position.z}`)
+})
+
+// A snow layer hides the block under it.
+test('unstuck steps back onto a snow layer whose floor it has not seen', async () => {
+  const stepBack = async (snowSeen) => {
+    const w = world({
+      blocks: { '1,64,1': 'stone', '-2,64,0': 'snow' },
+      goal: new goals.GoalNear(10, 64, 14, 1),
+      crumbs: [new Vec3(-3, 64, 0), new Vec3(-2, 64, 0), new Vec3(0, 64, 0)]
+    })
+    w.env.cellKnown = (p) => !(p.x === -2 && p.z === 0 && (p.y === 63 || (p.y === 64 && !snowSeen)))
+    await w.reflex.act(w.bot)
+    return w.events
+  }
+  assert.deepStrictEqual(await stepBack(false), ['unstuck: stepped back to -3,64,0'], 'control: the snow cell unseen too')
+  assert.deepStrictEqual(await stepBack(true), ['unstuck: stepped back to -2,64,0'])
+})
+
+test('unstuck plans to break a wall over a snow layer whose floor it has not seen', () => {
+  const plan = (snowSeen) => {
+    const w = world({ blocks: { '1,64,0': 'snow', '1,65,0': 'oak_planks' }, pockets: [{ name: 'oak_planks', count: 1 }] })
+    w.env.cellKnown = (p) => !(p.x === 1 && p.z === 0 && (p.y === 63 || (p.y === 64 && !snowSeen)))
+    return JSON.parse(JSON.stringify(w.env.breakPlan(new Vec3(1, 64, 0))))
+  }
+  assert.deepStrictEqual(plan(false), { refusal: 'no floor to walk on at 1,63,0' }, 'control: the snow cell unseen too')
+  assert.deepStrictEqual(plan(true), { cells: [{ cell: { x: 1, y: 65, z: 0 }, name: 'oak_planks' }] })
 })
 
 test('unstuck opens a closed door in front and walks through', async () => {

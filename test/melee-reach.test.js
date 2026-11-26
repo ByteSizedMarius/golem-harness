@@ -9,12 +9,10 @@ const { loadBotFunctions } = require('./helpers')
 const mcData = require('minecraft-data')('1.21.11')
 const version = (legacy) => (legacy ? '1.7.10' : '1.21.11')
 
-// The bot.js inMeleeReach of a body with its feet at feet, in open air.
-function reach (feet, legacy, { crouching = false, data = null } = {}) {
-  const bot = {
-    entity: { position: feet, crouching },
-    blockAt: (p) => ({ name: 'air', boundingBox: 'empty', shapes: [], position: p })
-  }
+const air = (p) => ({ name: 'air', boundingBox: 'empty', shapes: [], position: p })
+
+function reach (feet, legacy, { crouching = false, data = null, blockAt = air } = {}) {
+  const bot = { entity: { position: feet, crouching }, blockAt }
   const env = { bot, Vec3, shared: { mcData: data }, LEGACY_1710: legacy, HITBOX_1710, LEGACY_SNEAK_EYE, SWING_REACH: rules.SWING_REACH }
   return loadBotFunctions(['inMeleeReach'], env).inMeleeReach
 }
@@ -63,6 +61,15 @@ test('melee reach looks from the lowered eye of a sneaking body', () => {
     const zombie = mob('zombie', 0.6, 1.95, x)
     assert.strictEqual(reach(new Vec3(0.5, 67, 0.5), legacy)(zombie), false, `standing on ${version(legacy)}`)
     assert.strictEqual(reach(new Vec3(0.5, 67, 0.5), legacy, { crouching: true })(zombie), true, `sneaking on ${version(legacy)}`)
+  }
+})
+
+test('a swing at a chicken across a floor of snow reaches it', () => {
+  // The 1-layer snow's top is at 64.125.
+  const snow = (p) => (p.y === 64 ? { name: 'snow', boundingBox: 'empty', shapes: [], position: p, getProperties: () => ({ layers: 1 }) } : air(p))
+  const chicken = mob('chicken', 0.4, 0.7, 2.5)
+  for (const legacy of [false, true]) {
+    assert.strictEqual(reach(new Vec3(0.5, 64, 0.5), legacy, { blockAt: snow })(chicken), true, version(legacy))
   }
 })
 

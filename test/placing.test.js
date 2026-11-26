@@ -478,6 +478,61 @@ test('outline builds on no remembered ground out of sight, whatever holds that c
   }
 })
 
+function snowRig (hideSnow = false, under = {}) {
+  const extra = { ...under }
+  const unseen = new Set()
+  for (let x = -1; x <= 4; x++) {
+    for (let z = -2; z <= 2; z++) {
+      extra[`${x},64,${z}`] = { name: 'snow', boundingBox: 'empty', getProperties: () => ({ layers: 1 }) }
+      unseen.add(`${x},63,${z}`)
+      if (hideSnow) unseen.add(`${x},64,${z}`)
+    }
+  }
+  const rig = wallsRig({ extra, env: { seenNow: (p) => !unseen.has(key(p)), isSoftCover: (b) => !!b && b.name === 'snow' } })
+  rig.bot.dig = async (b) => { rig.log.push(`dig ${key(b.position)}`); delete extra[key(b.position)] }
+  return rig
+}
+
+const SNOW_LINE = { x: '2', z: '-1', w: '1', d: '3', y: '64', name: 'cobblestone' }
+const SNOW_LINE_CELLS = ['2,64,-1', '2,64,0', '2,64,1']
+// The cells of RING, doorway left out.
+const RING_CELLS = ['1,64,-1', '1,64,1', '2,64,-1', '2,64,1', '3,64,-1', '3,64,0', '3,64,1']
+const digThenPlace = (cells) => cells.flatMap((c) => [`dig ${c}`, `place ${c}`])
+
+test('outline builds on ground it sees covered by a snow layer, clearing the snow first', async () => {
+  const rig = snowRig()
+  const r = await awaitRoute('/outline', SNOW_LINE, rig.env)
+  assert.deepStrictEqual([r.placed, r.failed], [3, 0])
+  assert.deepStrictEqual(rig.log.filter((l) => /^(dig|place) /.test(l)), digThenPlace(SNOW_LINE_CELLS))
+})
+
+test('the first row of walls goes against the ground it sees covered by a snow layer, clearing the snow first', async () => {
+  const rig = snowRig()
+  const r = await awaitRoute('/walls', RING, rig.env)
+  assert.deepStrictEqual([r.placed, r.failed], [7, 0])
+  assert.deepStrictEqual(rig.log.filter((l) => /^(dig|place) /.test(l)), digThenPlace(RING_CELLS))
+})
+
+test('outline and walls build on no ground under a snow layer out of sight', async () => {
+  const outline = snowRig(true)
+  const o = await awaitRoute('/outline', SNOW_LINE, outline.env)
+  assert.deepStrictEqual([o.placed, [...o.failures]], [0, SNOW_LINE_CELLS.map((c) => `${c}: cell not known to the bot`)])
+  const walls = snowRig(true)
+  const w = await awaitRoute('/walls', RING, walls.env)
+  assert.deepStrictEqual([w.placed, [...w.failures]], [0, RING_CELLS.map((c) => `${c}: no line of sight to a face`)])
+  assert.deepStrictEqual([...outline.placed(), ...walls.placed()], [])
+})
+
+test('a failed place names the interactive block it went against only when the bot sees that block', async () => {
+  const table = { '2,63,0': { name: 'crafting_table', boundingBox: 'block' } }
+  const failures = async (rig) => {
+    Object.assign(rig.bot, { setControlState () {}, async waitForTicks () {}, async placeBlock () { throw new Error('timeout') } })
+    return [...(await awaitRoute('/outline', { x: '2', z: '0', w: '1', d: '1', y: '64', name: 'cobblestone' }, rig.env)).failures]
+  }
+  assert.deepStrictEqual(await failures(wallsRig({ extra: table })), ['2,64,0: did not place against the crafting_table'], 'control: in sight')
+  assert.deepStrictEqual(await failures(snowRig(false, table)), ['2,64,0: did not place'])
+})
+
 test('a death mid-build ends walls with the reason, what it placed and the death message', async () => {
   const deaths = deathLedger()
   const die = (bot) => {
